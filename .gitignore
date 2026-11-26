@@ -1,0 +1,30 @@
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Secrets
+.env
+.env.*
+secrets.json
+api_key.txt
+
+# IDE
+.vscode/
+.idea/
+
+# Runtime data
+logs/
+*.log
+response.json
+conversations/
+workspace/
+
+# OS
+.DS_Store
+Thumbs.db
