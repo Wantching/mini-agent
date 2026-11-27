@@ -1,0 +1,5 @@
+{
+    "model": "deepseek-flash",
+    "input": "Explain what an AI agent is in one sentence.",
+    "reasoning": {"effort": "none"}
+}
