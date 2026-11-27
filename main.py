@@ -1,14 +1,22 @@
 import os
-from openai import (
-    OpenAI,
-    APIError,
-    APIConnectionError,
-    APITimeoutError,
-    AuthenticationError,
-    RateLimitError,
+import json
+from pathlib import Path
+from openai import OpenAI, APIError
+
+# ==============================
+# 1. 基本配置
+# ==============================
+
+MODEL = "deepseek-flash"
+
+SYSTEM_PROMPT = "你是一位乐于助人的助手，回答清晰准确。"
+
+HISTORY_FILE = (
+    Path(__file__).resolve().parent
+    / "conversations"
+    / "conversation.json"
 )
 
-# 1. 初始化客户端（只创建一次，后面重复使用）
 client = OpenAI(
     api_key=os.environ["DEEPSEEK_API_KEY"],
     base_url="https://api.deepseek.com",
@@ -16,42 +24,174 @@ client = OpenAI(
     max_retries=0,
 )
 
-MODEL = "deepseek-flash"
+
+# ==============================
+# 2. 上下文管理
+# ==============================
+
+def build_context(messages, max_turns=1):
+    system = messages[:1]
+    recent = messages[1:][-(max_turns * 2 + 1):]
+    return system + recent
+
+def create_context():
+    return [
+        {
+            "role": "system",
+            "content": SYSTEM_PROMPT,
+        }
+    ]
 
 
-# 2. 定义函数：相当于把原来散在全局的代码“打包”起来
-#    prompt: str 和 -> str 只是类型提示（方便人读，不影响运行）
-def call_llm(prompt: str) -> str:
-    # 边界检查：如果 prompt 是空字符串，或者全是空格（strip() 去掉首尾空格后为空）
-    if not prompt or not prompt.strip():
-        return "输入不能为空，请重新输入。"
+def show_context(messages):
+    print(json.dumps(messages, indent=4, ensure_ascii=False))
 
-    # try...except 相当于 C++ 里的 try...catch，防止联网失败时整个程序直接崩溃
-    try:
-        response = client.responses.create(
-            model=MODEL,
-            input=prompt,
-            reasoning={"effort": "none"},
-            max_output_tokens=256,
+
+# ==============================
+# 3. 模型调用
+# ==============================
+
+def call_llm(messages):
+    return client.responses.create(
+        model=MODEL,
+        input=messages,
+        reasoning={"effort": "none"},
+        max_output_tokens=2048,
+    )
+
+
+# ==============================
+# 4. 保存和加载对话
+# ==============================
+
+def save_conversation(messages):
+    HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(HISTORY_FILE, "w", encoding="utf-8") as file:
+        json.dump(messages, file, indent=4, ensure_ascii=False)
+
+
+def load_conversation():
+    with open(HISTORY_FILE, "r", encoding="utf-8") as file:
+        messages = json.load(file)
+
+    if not isinstance(messages, list) or not messages:
+        raise ValueError("无效的历史消息列表")
+
+    for i, message in enumerate(messages):
+        expected_role = (
+            "system" if i == 0
+            else "user" if i % 2 == 1
+            else "assistant"
         )
-        return response.output_text
+        if (
+            not isinstance(message, dict)
+            or message.get("role") != expected_role
+            or not isinstance(message.get("content"), str)
+        ):
+            raise ValueError("无效的消息格式")
 
-    except AuthenticationError:
-        return "错误：API Key 无效或已失效，请检查 DEEPSEEK_API_KEY。"
-    except APITimeoutError:
-        return "错误：请求超时，请检查网络后重试。"
-    except RateLimitError:
-        return "错误：请求频率过高或额度不足。"
-    except APIConnectionError:
-        return "错误：网络连接失败，无法连接到 DeepSeek 服务器。"
-    except APIError as e:
-        # 兜底捕获其他 API 错误（例如模型名写错会触发 BadRequestError/NotFoundError，它们都继承自 APIError）
-        return f"错误：模型接口返回异常（{e}）。"
+    if len(messages) % 2 == 0:
+        raise ValueError("历史对话不完整")
+
+    return messages
 
 
-# 3. 程序入口：相当于 C++ 的 int main()
-#    只有直接运行 python main.py 时才会执行这里；以后别的脚本 import main 时不会自动跑这里
+# ==============================
+# 5. 主程序
+# ==============================
+
+def main():
+    messages = create_context()
+    total_input_tokens = 0
+    total_output_tokens = 0
+
+    print("Mini Chatbot")
+    print("Commands: /history /clear /save /load /usage /exit")
+
+    while True:
+        user_input = input("\nUser: ").strip()
+
+        if not user_input:
+            continue
+
+        # ---- 处理本地命令 ----
+        if user_input == "/exit":
+            print("Goodbye!")
+            break
+
+        if user_input == "/history":
+            show_context(messages)
+            continue
+
+        if user_input == "/clear":
+            messages = create_context()
+            print("Conversation cleared.")
+            continue
+
+        if user_input == "/save":
+            try:
+                save_conversation(messages)
+                print("Conversation saved.")
+            except OSError as error:
+                print("Save failed:", error)
+            continue
+
+        if user_input == "/load":
+            try:
+                messages = load_conversation()
+                print("Conversation loaded.")
+            except (OSError, ValueError) as error:
+                print("Load failed:", error)
+            continue
+
+        if user_input == "/usage":
+            print("Input Tokens:", total_input_tokens)
+            print("Output Tokens:", total_output_tokens)
+            print("Total Tokens:", total_input_tokens + total_output_tokens)
+            continue
+
+        if user_input.startswith("/"):
+            print("Unknown command.")
+            continue
+
+        # ---- 构造本轮待发送上下文（避免请求失败污染原记录）----
+        pending_messages = messages + [
+            {
+                "role": "user",
+                "content": user_input,
+            }
+        ]
+
+        # ---- 调用大模型 ----
+        try:
+            context = build_context(pending_messages, max_turns=1)
+            response = call_llm(context)
+        except APIError as error:
+            print("API Error:", error)
+            continue
+
+        # ---- 统计 Token ----
+        if response.usage is not None:
+            total_input_tokens += response.usage.input_tokens
+            total_output_tokens += response.usage.output_tokens
+
+        # ---- 检查响应完整性 ----
+        answer = response.output_text
+        if response.status != "completed" or not answer:
+            print("Incomplete response:", response.status)
+            continue
+
+        # ---- 确认成功后再更新正式上下文 ----
+        pending_messages.append(
+            {
+                "role": "assistant",
+                "content": answer,
+            }
+        )
+        messages = pending_messages
+
+        print("Assistant:", answer)
+
+
 if __name__ == "__main__":
-    user_input = input("User: ")
-    answer = call_llm(user_input)
-    print("Assistant:", answer)
+    main()
